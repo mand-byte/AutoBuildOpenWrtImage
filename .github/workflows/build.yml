@@ -16,6 +16,12 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       OPENWRT_VERSION: ${{ github.event.inputs.openwrt_version || '25.12.3' }}
+      # HomeProxy 用 pro 分支。它是试验版，所以固定到测试过的提交（v28.10.1.14-r50），升级时改这里
+      HOMEPROXY_REPO: https://github.com/szwjp/luci-app-homeproxy-pro.git
+      HOMEPROXY_COMMIT: 9b9bf15eb9ec9d15a0990fc16c1f70b6faf0837e
+      # pro 只认 sing-box 1.14 以上，25.12 官方源还是 1.13。升级时版本和源码包的 sha256 一起改
+      SING_BOX_VERSION: 1.14.12
+      SING_BOX_HASH: ea288734cd179247ddf340053c51f67b3cab3fec9ef0cd5cc7a4ab16d81f2c12
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -62,7 +68,7 @@ jobs:
         sed -i "s|https://git.openwrt.org/project/luci.git.*|https://github.com/openwrt/luci.git;${FEEDS_BRANCH}|" feeds.conf.default
         sed -i "s|https://git.openwrt.org/feed/routing.git.*|https://github.com/openwrt/routing.git;${FEEDS_BRANCH}|" feeds.conf.default
         sed -i "s|https://git.openwrt.org/feed/telephony.git.*|https://github.com/openwrt/telephony.git;${FEEDS_BRANCH}|" feeds.conf.default
-        grep -q '^src-git homeproxy ' feeds.conf.default || echo "src-git homeproxy https://github.com/immortalwrt/homeproxy.git;master" >> feeds.conf.default
+        grep -q '^src-git homeproxy ' feeds.conf.default || echo "src-git homeproxy ${HOMEPROXY_REPO}^${HOMEPROXY_COMMIT}" >> feeds.conf.default
 
         # 输出查看结果
         echo "Updated feeds.conf.default:"
@@ -72,6 +78,18 @@ jobs:
       run: |
         cd openwrt
         ./scripts/feeds update -a
+
+    - name: Bump sing-box in the packages feed
+      run: |
+        makefile=feeds/packages/net/sing-box/Makefile
+        sed -i \
+          -e "s/^PKG_VERSION:=.*/PKG_VERSION:=${SING_BOX_VERSION}/" \
+          -e "s/^PKG_RELEASE:=.*/PKG_RELEASE:=1/" \
+          -e "s/^PKG_HASH:=.*/PKG_HASH:=${SING_BOX_HASH}/" \
+          "${makefile}"
+        grep -x "PKG_VERSION:=${SING_BOX_VERSION}" "${makefile}"
+        grep -x "PKG_HASH:=${SING_BOX_HASH}" "${makefile}"
+      working-directory: openwrt
 
     - name: Install feeds
       run: |
@@ -134,7 +152,8 @@ jobs:
         set_config_y CONFIG_PACKAGE_sing-box
         set_config_y CONFIG_PACKAGE_ucode-mod-digest
         set_config_y CONFIG_PACKAGE_luci-app-homeproxy
-        set_config_y CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn
+        # luci-i18n-*-zh-cn 是隐藏选项，单独写 =y 会被 defconfig 丢掉，要靠这个语言开关选上
+        set_config_y CONFIG_LUCI_LANG_zh_Hans
         set_config_y CONFIG_PACKAGE_luci-app-timectl
       working-directory: openwrt
       
@@ -148,6 +167,7 @@ jobs:
         missing=0
         for symbol in \
           CONFIG_PACKAGE_luci-app-homeproxy \
+          CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn \
           CONFIG_PACKAGE_sing-box \
           CONFIG_PACKAGE_firewall4 \
           CONFIG_PACKAGE_luci-app-timectl \
