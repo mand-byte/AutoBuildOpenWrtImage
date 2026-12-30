@@ -69,7 +69,6 @@ jobs:
         sed -i "s|https://git.openwrt.org/project/luci.git.*|https://github.com/openwrt/luci.git;${FEEDS_BRANCH}|" feeds.conf.default
         sed -i "s|https://git.openwrt.org/feed/routing.git.*|https://github.com/openwrt/routing.git;${FEEDS_BRANCH}|" feeds.conf.default
         sed -i "s|https://git.openwrt.org/feed/telephony.git.*|https://github.com/openwrt/telephony.git;${FEEDS_BRANCH}|" feeds.conf.default
-        grep -q '^src-git homeproxy ' feeds.conf.default || echo "src-git homeproxy ${HOMEPROXY_REPO}^${HOMEPROXY_COMMIT}" >> feeds.conf.default
 
         # 输出查看结果
         echo "Updated feeds.conf.default:"
@@ -97,26 +96,18 @@ jobs:
         cd openwrt
         ./scripts/feeds install -a
         ./scripts/feeds install -f -p packages sing-box
-        test -f feeds/homeproxy/Makefile
 
-        if ! find -L package -maxdepth 6 -path '*homeproxy*Makefile' -exec grep -q '^PKG_NAME:=luci-app-homeproxy' {} \; -print | grep -q .; then
-          mkdir -p package/feeds/homeproxy
-          ln -sfn ../../../feeds/homeproxy package/feeds/homeproxy/luci-app-homeproxy
-        fi
-
-        echo "HomeProxy package Makefile:"
-        find -L package -maxdepth 6 -path '*homeproxy*Makefile' -print
-
-    - name: Add HomeProxy to x86-64 image packages
+    - name: Add luci-app-homeproxy package
       run: |
-        if ! grep -q 'luci-app-homeproxy' target/linux/x86/image/64.mk; then
-          sed -i '/^  GRUB2_VARIANT := generic$/i\  DEVICE_PACKAGES += luci-app-homeproxy sing-box firewall4' target/linux/x86/image/64.mk
-        fi
-
-        echo "x86-64 generic image package block:"
-        sed -n '/define Device\/generic/,/endef/p' target/linux/x86/image/64.mk
+        # 目录名必须和包名一样。OpenWrt 按目录名找要装进固件的包，对不上时照样编译，
+        # 却不会装进固件，也不报错。feeds 的名字不能带连字符，所以直接放进 package/
+        git init -q package/luci-app-homeproxy
+        cd package/luci-app-homeproxy
+        git fetch -q --depth 1 "${HOMEPROXY_REPO}" "${HOMEPROXY_COMMIT}"
+        git checkout -q FETCH_HEAD
+        grep -x 'PKG_NAME:=luci-app-homeproxy' Makefile
       working-directory: openwrt
-        
+
     - name: Add luci-app-timectl package
       run: |
         # 上网管控插件。目录名必须是 luci-app-timectl，luci.mk 用它当包名
@@ -181,14 +172,6 @@ jobs:
           grep -nE 'CONFIG_PACKAGE_(luci-app-homeproxy|luci-i18n-homeproxy|sing-box|firewall4|kmod-inet-diag|kmod-nft-tproxy|kmod-tun|ucode-mod-digest|luci-app-timectl|dnsmasq|conntrack|ucode-mod-uloop)' .config || true
           echo "::endgroup::"
 
-          echo "::group::HomeProxy and sing-box package files"
-          find -L package feeds -maxdepth 6 \( -iname '*homeproxy*' -o -iname 'sing-box' \) -print -exec ls -ld {} \; || true
-          echo "::endgroup::"
-
-          echo "::group::HomeProxy dependencies"
-          find -L feeds/homeproxy package -maxdepth 7 -path '*homeproxy*Makefile' -print -exec sed -n '1,80p' {} \; || true
-          echo "::endgroup::"
-
           exit 1
         fi
       working-directory: openwrt
@@ -203,60 +186,21 @@ jobs:
         cd openwrt
         make -j$(nproc) || make -j1 V=s
 
-    - name: Verify HomeProxy firmware package
+    - name: Verify firmware packages
       run: |
-        homeproxy_ok=0
-        sing_box_ok=0
+        # manifest 是固件里实际装了的包，每行是“包名 - 版本”。编译出安装包不等于装进了固件
+        echo "::group::Packages in the firmware"
+        cat bin/targets/x86/64/*.manifest
+        echo "::endgroup::"
 
-        if grep -hE '^luci-app-homeproxy[[:space:]-]' bin/targets/x86/64/*.manifest; then
-          homeproxy_ok=1
-        elif find build_dir -path '*/root[.-]*/etc/init.d/homeproxy' -print -quit | grep -q .; then
-          echo "luci-app-homeproxy files found in generated rootfs"
-          homeproxy_ok=1
-        else
-          echo "::error::luci-app-homeproxy is missing from firmware manifest and generated rootfs"
-        fi
-
-        if grep -hE '^sing-box[[:space:]-]' bin/targets/x86/64/*.manifest; then
-          sing_box_ok=1
-        elif find build_dir -path '*/root[.-]*/usr/bin/sing-box' -print -quit | grep -q .; then
-          echo "sing-box binary found in generated rootfs"
-          sing_box_ok=1
-        else
-          echo "::error::sing-box is missing from firmware manifest and generated rootfs"
-        fi
-
-        if [ "${homeproxy_ok}" -ne 1 ] || [ "${sing_box_ok}" -ne 1 ]; then
-          echo "::group::Manifest package matches"
-          grep -hE 'homeproxy|sing-box|firewall4|luci-base|rpcd' bin/targets/x86/64/*.manifest || true
-          echo "::endgroup::"
-
-          echo "::group::Generated HomeProxy and sing-box packages"
-          find bin packages build_dir -iname '*homeproxy*' -o -iname '*sing-box*' | sort || true
-          echo "::endgroup::"
-
-          echo "::group::Final .config entries"
-          grep -nE 'CONFIG_PACKAGE_(luci-app-homeproxy|luci-i18n-homeproxy|sing-box|firewall4)' .config || true
-          echo "::endgroup::"
-
-          echo "::group::Generated rootfs matches"
-          find build_dir \( -path '*/root-*/etc/init.d/homeproxy' -o -path '*/target-*/etc/init.d/homeproxy' -o -path '*/root-*/usr/bin/sing-box' -o -path '*/target-*/usr/bin/sing-box' -o -path '*/root-*/etc/config/homeproxy' -o -path '*/target-*/etc/config/homeproxy' \) -print || true
-          echo "::endgroup::"
-
-          exit 1
-        fi
-      working-directory: openwrt
-
-    - name: Verify timectl firmware package
-      run: |
-        if grep -hE '^luci-app-timectl[[:space:]-]' bin/targets/x86/64/*.manifest; then
-          echo "luci-app-timectl is in the firmware manifest"
-        elif find build_dir -path '*/root[.-]*/etc/init.d/timectl' -print -quit | grep -q .; then
-          echo "luci-app-timectl files found in generated rootfs"
-        else
-          echo "::error::luci-app-timectl is missing from firmware manifest and generated rootfs"
-          exit 1
-        fi
+        missing=0
+        for package in luci-app-homeproxy luci-i18n-homeproxy-zh-cn sing-box luci-app-timectl; do
+          if ! grep -h "^${package} - " bin/targets/x86/64/*.manifest; then
+            echo "::error::${package} is not in the firmware"
+            missing=1
+          fi
+        done
+        exit "${missing}"
       working-directory: openwrt
 
     - name: Upload firmware artifacts
