@@ -6,16 +6,23 @@ on:
   workflow_dispatch: # 允许手动触发
     inputs:
       openwrt_version:
-        description: 'OpenWrt 版本号 (例如 25.12.3)'
+        description: 'OpenWrt 版本号 (例如 25.12.7)'
         required: true
-        default: '25.12.3'
+        default: '25.12.7'
         type: string
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     env:
-      OPENWRT_VERSION: ${{ github.event.inputs.openwrt_version || '25.12.3' }}
+      # 推送到 main 时用这里的版本，手动运行用上面填的。升级 OpenWrt 时两处一起改
+      OPENWRT_VERSION: ${{ github.event.inputs.openwrt_version || '25.12.7' }}
+      # HomeProxy 用自己维护的 pro fork，固定到测试过的提交（28.10.1.14.2-r1），升级时改这里
+      HOMEPROXY_REPO: https://github.com/mand-byte/luci-app-homeproxy-pro.git
+      HOMEPROXY_COMMIT: 5a74b1e14a3649131e6de3ee55f5e5e7afa0764f
+      # pro 只认 sing-box 1.14 以上，25.12 官方源还是 1.13。升级时版本和源码包的 sha256 一起改
+      SING_BOX_VERSION: 1.14.12
+      SING_BOX_HASH: ea288734cd179247ddf340053c51f67b3cab3fec9ef0cd5cc7a4ab16d81f2c12
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
@@ -62,7 +69,7 @@ jobs:
         sed -i "s|https://git.openwrt.org/project/luci.git.*|https://github.com/openwrt/luci.git;${FEEDS_BRANCH}|" feeds.conf.default
         sed -i "s|https://git.openwrt.org/feed/routing.git.*|https://github.com/openwrt/routing.git;${FEEDS_BRANCH}|" feeds.conf.default
         sed -i "s|https://git.openwrt.org/feed/telephony.git.*|https://github.com/openwrt/telephony.git;${FEEDS_BRANCH}|" feeds.conf.default
-        grep -q '^src-git homeproxy ' feeds.conf.default || echo "src-git homeproxy https://github.com/immortalwrt/homeproxy.git;master" >> feeds.conf.default
+        grep -q '^src-git homeproxy ' feeds.conf.default || echo "src-git homeproxy ${HOMEPROXY_REPO}^${HOMEPROXY_COMMIT}" >> feeds.conf.default
 
         # 输出查看结果
         echo "Updated feeds.conf.default:"
@@ -72,6 +79,18 @@ jobs:
       run: |
         cd openwrt
         ./scripts/feeds update -a
+
+    - name: Bump sing-box in the packages feed
+      run: |
+        makefile=feeds/packages/net/sing-box/Makefile
+        sed -i \
+          -e "s/^PKG_VERSION:=.*/PKG_VERSION:=${SING_BOX_VERSION}/" \
+          -e "s/^PKG_RELEASE:=.*/PKG_RELEASE:=1/" \
+          -e "s/^PKG_HASH:=.*/PKG_HASH:=${SING_BOX_HASH}/" \
+          "${makefile}"
+        grep -x "PKG_VERSION:=${SING_BOX_VERSION}" "${makefile}"
+        grep -x "PKG_HASH:=${SING_BOX_HASH}" "${makefile}"
+      working-directory: openwrt
 
     - name: Install feeds
       run: |
@@ -134,7 +153,8 @@ jobs:
         set_config_y CONFIG_PACKAGE_sing-box
         set_config_y CONFIG_PACKAGE_ucode-mod-digest
         set_config_y CONFIG_PACKAGE_luci-app-homeproxy
-        set_config_y CONFIG_PACKAGE_luci-i18n-homeproxy-zh-cn
+        # luci-i18n-*-zh-cn 是隐藏选项，单独写 =y 会被 defconfig 丢掉，要靠这个语言开关选上
+        set_config_y CONFIG_LUCI_LANG_zh_Hans
         set_config_y CONFIG_PACKAGE_luci-app-timectl
       working-directory: openwrt
       
@@ -143,17 +163,11 @@ jobs:
         make defconfig
       working-directory: openwrt
 
-    - name: Verify HomeProxy and timectl selection
+    - name: Verify package selection
       run: |
+        # .config 里要的每一项都必须还在。包改名或没拉下来时，defconfig 会不声不响地丢掉它
         missing=0
-        for symbol in \
-          CONFIG_PACKAGE_luci-app-homeproxy \
-          CONFIG_PACKAGE_sing-box \
-          CONFIG_PACKAGE_firewall4 \
-          CONFIG_PACKAGE_luci-app-timectl \
-          CONFIG_PACKAGE_dnsmasq-full \
-          CONFIG_PACKAGE_conntrack
-        do
+        for symbol in $(sed -n 's/^\(CONFIG_[A-Za-z0-9_-]*\)=y$/\1/p' ../.config); do
           if grep -qx "${symbol}=y" .config; then
             echo "${symbol}=y"
           else
@@ -196,7 +210,7 @@ jobs:
 
         if grep -hE '^luci-app-homeproxy[[:space:]-]' bin/targets/x86/64/*.manifest; then
           homeproxy_ok=1
-        elif find build_dir \( -path '*/root-*/etc/init.d/homeproxy' -o -path '*/target-*/etc/init.d/homeproxy' \) -print -quit | grep -q .; then
+        elif find build_dir -path '*/root[.-]*/etc/init.d/homeproxy' -print -quit | grep -q .; then
           echo "luci-app-homeproxy files found in generated rootfs"
           homeproxy_ok=1
         else
@@ -205,7 +219,7 @@ jobs:
 
         if grep -hE '^sing-box[[:space:]-]' bin/targets/x86/64/*.manifest; then
           sing_box_ok=1
-        elif find build_dir \( -path '*/root-*/usr/bin/sing-box' -o -path '*/target-*/usr/bin/sing-box' \) -print -quit | grep -q .; then
+        elif find build_dir -path '*/root[.-]*/usr/bin/sing-box' -print -quit | grep -q .; then
           echo "sing-box binary found in generated rootfs"
           sing_box_ok=1
         else
@@ -237,7 +251,7 @@ jobs:
       run: |
         if grep -hE '^luci-app-timectl[[:space:]-]' bin/targets/x86/64/*.manifest; then
           echo "luci-app-timectl is in the firmware manifest"
-        elif find build_dir \( -path '*/root-*/etc/init.d/timectl' -o -path '*/target-*/etc/init.d/timectl' \) -print -quit | grep -q .; then
+        elif find build_dir -path '*/root[.-]*/etc/init.d/timectl' -print -quit | grep -q .; then
           echo "luci-app-timectl files found in generated rootfs"
         else
           echo "::error::luci-app-timectl is missing from firmware manifest and generated rootfs"
