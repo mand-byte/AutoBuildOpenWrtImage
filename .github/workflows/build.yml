@@ -16,9 +16,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       OPENWRT_VERSION: ${{ github.event.inputs.openwrt_version || '25.12.3' }}
-      # HomeProxy 用 pro 分支。它是试验版，所以固定到测试过的提交（v28.10.1.14-r50），升级时改这里
-      HOMEPROXY_REPO: https://github.com/szwjp/luci-app-homeproxy-pro.git
-      HOMEPROXY_COMMIT: 9b9bf15eb9ec9d15a0990fc16c1f70b6faf0837e
+      # HomeProxy 用自己维护的 pro fork，固定到测试过的提交（28.10.1.14.1-r1），升级时改这里
+      HOMEPROXY_REPO: https://github.com/mand-byte/luci-app-homeproxy-pro.git
+      HOMEPROXY_COMMIT: b89a4be40c3513670261116bf905fad2e13131fc
       # pro 只认 sing-box 1.14 以上，25.12 官方源还是 1.13。升级时版本和源码包的 sha256 一起改
       SING_BOX_VERSION: 1.14.12
       SING_BOX_HASH: ea288734cd179247ddf340053c51f67b3cab3fec9ef0cd5cc7a4ab16d81f2c12
